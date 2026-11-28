@@ -39,7 +39,16 @@ async function fetchYouTubeCharts() {
     body: JSON.stringify(body)
   });
 
-  if (!response.ok) {
+    if (!response.ok) {
+    const errorBody = await response.text();
+
+    console.error("HTTP STATUS:", response.status);
+    console.error(
+      "RESPONSE TYPE:",
+      response.headers.get("content-type")
+    );
+    console.error("ERROR RESPONSE:", errorBody.slice(0, 4000));
+
     throw new Error(
       `YouTube Charts request failed: ${response.status} ${response.statusText}`
     );
