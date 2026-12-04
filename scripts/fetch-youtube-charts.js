@@ -1,245 +1,286 @@
+// Read public chart pages. Stop if human verification is required.
+const fs = require('node:fs');
+const path = require('node:path');
 
+const ROOT = path.resolve(__dirname, '..');
+const DATA = path.join(ROOT, 'data/youtube-charts.json');
+const STATUS = path.join(ROOT, 'data/youtube-chart-status.json');
 
-// South Korea · Weekly Top Music Videos
-const fs = require("node:fs");
-const COUNTRY = "kr";
-const TARGET_ARTISTS = ["BIGBANG", "G-DRAGON", "TAEYANG", "DAESUNG"];
-async function fetchYouTubeCharts() {
-  const url =
-    "https://charts.youtube.com/youtubei/v1/browse" +
-    "?alt=json" +
-    "&key=AIzaSyCzEW7JUJdSql0-2V4tHUb6laYm4iAE_dM";
+const TARGETS = new Set([
+  'BIGBANG', 'G-DRAGON', 'TAEYANG', 'DAESUNG'
+]);
 
-  const body = {
-    browseId: "FEmusic_analytics_charts_home",
-    context: {
-      capabilities: {},
-      client: {
-        clientName: "WEB_MUSIC_ANALYTICS",
-        clientVersion: "0.2",
-        experimentIds: [],
-        experimentsToken: "",
-        gl: "US",
-        hl: "en",
-        theme: "MUSIC"
-      },
-      request: {
-        internalExperimentFlags: []
+const CHARTS = [
+  ['TopVideos', 'entries', 'music_videos_chart_title', 'Top Music Videos'],
+  ['TopSongs', 'weeklyTopSongs', 'songs_chart_title', 'Top Songs'],
+  ['TopArtists', 'weeklyTopArtists', 'artists_chart_title', 'Top Artists'],
+];
+
+function atomicJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file + '.tmp',
+    JSON.stringify(value, null, 2) + '\n'
+  );
+  fs.renameSync(file + '.tmp', file);
+}
+
+function readChartDOM() {
+  const visible = el => el.getClientRects().length > 0;
+
+  const period = [
+    ...document.querySelectorAll('ytmc-top-banner [role="button"]')
+  ]
+    .filter(visible)
+    .map(el => el.innerText.trim())
+    .find(text => /\d{4}/.test(text));
+
+  const rows = [
+    ...document.querySelectorAll('ytmc-entry-row')
+  ].map(row => {
+    const text = selector =>
+      row.querySelector(selector)?.textContent.trim() || '';
+
+    const artists = [...row.querySelectorAll('.artistName')]
+      .filter(visible)
+      .map(el => el.textContent.trim());
+
+    const metrics = [
+      ...row.querySelectorAll('.data-table-container > .metric')
+    ]
+      .filter(el => !el.hasAttribute('hidden'))
+      .map(el => el.textContent.trim());
+
+    let videoId = '';
+
+    if (!row.hasAttribute('is-artist-chart')) {
+      const endpoint = JSON.parse(
+        row.querySelector('#entity-title')
+          ?.getAttribute('endpoint') || '{}'
+      );
+
+      if (endpoint.urlEndpoint?.url) {
+        videoId = new URL(endpoint.urlEndpoint.url)
+          .searchParams.get('v') || '';
       }
-    },
-    query:
-      `chart_params_type=WEEK&perspective=CHART&flags=viral_video_chart&selected_chart=TRACKS&chart_params_id=weekly:0:0:${COUNTRY}`
-  };
+    }
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(body)
+    return {
+      rank: Number(text('#rank')),
+      previousRank: /^\d+$/.test(metrics[0])
+        ? Number(metrics[0])
+        : null,
+      isNew: /^new$/i.test(text('#rank-trend')),
+      title: row.hasAttribute('is-artist-chart')
+        ? artists.join(', ')
+        : text('#entity-title'),
+      artists,
+      videoId,
+      viewCount: /^\d[\d,]*$/.test(metrics[2] || '')
+        ? Number(metrics[2].replaceAll(',', ''))
+        : null,
+      thumbnail: row.querySelector('img#thumbnail')
+        ?.getAttribute('src') || null,
+    };
   });
 
-    if (!response.ok) {
-    const errorBody = await response.text();
+  return { period, rows };
+}
 
-    console.error("HTTP STATUS:", response.status);
-    console.error(
-      "RESPONSE TYPE:",
-      response.headers.get("content-type")
-    );
-    console.error("ERROR RESPONSE:", errorBody.slice(0, 4000));
-
+function validateChart(chart) {
+  if (!chart.period || chart.rows.length !== 100) {
     throw new Error(
-      `YouTube Charts request failed: ${response.status} ${response.statusText}`
+      'Incomplete chart: expected period and 100 rows.'
     );
   }
 
-  const data = await response.json();
-  console.log("TOP LEVEL KEYS:", Object.keys(data));
-  console.log("CONTENTS KEYS:", Object.keys(data.contents || {}));
-  console.log(
-  "SECTION KEYS:",
-  Object.keys(data.contents?.sectionListRenderer || {})
-);
-  console.log(
-  "SECTION CONTENT COUNT:",
-  data.contents?.sectionListRenderer?.contents?.length
-);
-  console.log(
-  "FIRST SECTION KEYS:",
-  Object.keys(data.contents?.sectionListRenderer?.contents?.[0] || {})
-);
-  console.log(
-  "MUSIC ANALYTICS KEYS:",
-  Object.keys(
-    data.contents?.sectionListRenderer?.contents?.[0]
-      ?.musicAnalyticsSectionRenderer || {}
-  )
-);
-  console.log(
-  "ANALYTICS CONTENT KEYS:",
-  Object.keys(
-    data.contents?.sectionListRenderer?.contents?.[0]
-      ?.musicAnalyticsSectionRenderer?.content || {}
-  )
-);
-  const trackTypes =
-  data.contents?.sectionListRenderer?.contents?.[0]
-    ?.musicAnalyticsSectionRenderer?.content?.trackTypes || [];
+  chart.rows.forEach((row, i) => {
+    if (
+      row.rank !== i + 1 ||
+      !row.title ||
+      !row.artists.length ||
+      !Number.isSafeInteger(row.viewCount) ||
+      row.viewCount < 0
+    ) {
+      throw new Error(
+        `Invalid chart row ${i + 1}; existing data preserved.`
+      );
+    }
 
-console.log(
-  "LIST TYPES:",
-  trackTypes.map((item) => item.listType)
-);
-  const songEntries =
-  trackTypes.flatMap((item) => item.trackViews || []);
+    if (
+      row.previousRank !== null &&
+      (
+        !Number.isInteger(row.previousRank) ||
+        row.previousRank < 1 ||
+        row.previousRank > 100
+      )
+    ) {
+      throw new Error(`Invalid previous rank at ${i + 1}.`);
+    }
+  });
+}
 
-const bigbangSongs = songEntries.filter((song) =>
-  song.artists?.some((artist) =>
-    TARGET_ARTISTS.includes(artist.name?.toUpperCase())
-  )
-);
+function selectTargets(chart, artistChart = false) {
+  validateChart(chart);
 
-console.log("\n🎧 KOREA · WEEKLY TOP SONGS");
-console.log(`Found ${songEntries.length} song entries`);
-
-bigbangSongs.forEach((song) => {
- console.log(
-  `#${song.chartEntryMetadata?.currentPosition ?? "?"} ` +
-  `${song.artists?.map((artist) => artist.name).join(", ") || ""} - ` +
-  `${song.name || "Untitled"}`
-); 
-  console.log(
-    `   Previous: #${song.chartEntryMetadata?.previousPosition ?? "?"}`
-  );
-  console.log(
-    `   Video ID: ${song.encryptedVideoId || "?"}`
-  );
-});
- const artistEntries =
-  data.contents?.sectionListRenderer?.contents?.[0]
-    ?.musicAnalyticsSectionRenderer?.content?.artists?.[0]
-    ?.artistViews || []; 
-console.log(
-  "ARTIST OBJECT KEYS:",
-  Object.keys(artistEntries[0] || {})
-);
-const bigbangArtists = artistEntries.filter((artist) =>
-  TARGET_ARTISTS.includes(artist.name?.toUpperCase())
-);
-
-console.log("\n👑 KOREA · WEEKLY TOP ARTISTS");
-console.log(`Found ${artistEntries.length} artist entries`);
-console.log(
-  "MEMBER NAME CHECK:",
-  artistEntries
-    .map((artist) => artist.name)
-    .filter((name) =>
-      /BIGBANG|G-DRAGON|TAEYANG|DAESUNG/i.test(name || "")
+  return chart.rows
+    .filter(row =>
+      row.artists.some(name => TARGETS.has(name.toUpperCase()))
     )
-);
-bigbangArtists.forEach((artist) => {
-  console.log(
-    `#${artist.chartEntryMetadata?.currentPosition ?? "?"} ` +
-    `${artist.name || "Unknown"}`
-  );
-  console.log(
-    `   Previous: #${artist.chartEntryMetadata?.previousPosition ?? "?"}`
-  );
-});
-  function findVideoViews(obj) {
-  if (!obj || typeof obj !== "object") return null;
-
-  if (Array.isArray(obj.videoViews)) {
-    return obj.videoViews;
-  }
-
-  for (const value of Object.values(obj)) {
-    const found = findVideoViews(value);
-    if (found) return found;
-  }
-
-  return null;
+    .map(row => artistChart ? {
+      rank: row.rank,
+      previousRank: row.previousRank,
+      isNew: row.isNew,
+      name: row.title,
+      channelId: '',
+      viewCount: row.viewCount,
+      thumbnail: row.thumbnail,
+    } : row);
 }
 
-const videos = findVideoViews(data);
-  if (!Array.isArray(videos)) {
-    console.log(JSON.stringify(data, null, 2));
-    throw new Error("Top Music Videos data was not found.");
+async function waitForChart(page, type, title) {
+  const deadline = Date.now() + 45000;
+
+  while (Date.now() < deadline) {
+    const challenge = await page
+      .locator('iframe[src*="recaptcha"][src*="bframe"]')
+      .isVisible()
+      .catch(() => false);
+
+    if (challenge) {
+      throw new Error(
+        'Human verification required; existing data preserved.'
+      );
+    }
+
+    const ready = await page.evaluate(({ type, title }) =>
+      location.pathname === `/charts/${type}/kr/weekly` &&
+      document.querySelectorAll('ytmc-entry-row').length === 100 &&
+      document.title.includes(title),
+      { type, title }
+    );
+
+    if (ready) {
+      const first = await page.evaluate(readChartDOM);
+      await page.waitForTimeout(500);
+      const second = await page.evaluate(readChartDOM);
+
+      if (JSON.stringify(first) === JSON.stringify(second)) {
+        validateChart(second);
+        return second;
+      }
+    }
+
+    await page.waitForTimeout(500);
   }
 
-  console.log("🇰🇷 KOREA · WEEKLY TOP MUSIC VIDEOS");
-  console.log(`Found ${videos.length} chart entries\n`);
+  throw new Error(
+    `Chart did not load: ${type}; existing data preserved.`
+  );
+}
 
- const bigbangVideos = videos.filter((video) =>
-  video.artists?.some((artist) =>
-    TARGET_ARTISTS.includes(artist.name?.toUpperCase())
-  )
-);
-const chartData = {
-  generatedAt: new Date().toISOString(),
-  country: "KR",
-  chart: "weekly-top-music-videos",
-  entries: bigbangVideos.map((video) => ({
-    rank: video.chartEntryMetadata?.currentPosition ?? null,
-    previousRank: video.chartEntryMetadata?.previousPosition ?? null,
-    title: video.title || video.name || "Untitled",
-    videoId: video.id || "",
-    artists:
-      video.artists?.map((artist) => artist.name).filter(Boolean) || [],
-    viewCount: video.viewCount || null,
-    thumbnail:
-      video.thumbnail?.thumbnails?.at(-1)?.url || null
-    })),
+async function main() {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({ headless: true });
+  let page;
 
-  weeklyTopSongs: bigbangSongs.map((song) => ({
-    rank: song.chartEntryMetadata?.currentPosition ?? null,
-    previousRank: song.chartEntryMetadata?.previousPosition ?? null,
-    title: song.name || "Untitled",
-    videoId: song.encryptedVideoId || "",
-    artists:
-      song.artists?.map((artist) => artist.name).filter(Boolean) || [],
-    viewCount: song.viewCount || null,
-    thumbnail:
-      song.thumbnail?.thumbnails?.at(-1)?.url || null
-  })),
-  weeklyTopArtists: bigbangArtists.map((artist) => ({
-    rank: artist.chartEntryMetadata?.currentPosition ?? null,
-    previousRank: artist.chartEntryMetadata?.previousPosition ?? null,
-    name: artist.name || "Unknown",
-    channelId: artist.externalChannelId || "",
-    viewCount: artist.viewCount || null,
-    thumbnail:
-      artist.thumbnail?.thumbnails?.at(-1)?.url || null
-  }))
+  try {
+    page = await browser.newPage({
+      viewport: { width: 1440, height: 1000 },
+      locale: 'en-US',
+    });
+
+    const response = await page.goto(
+      'https://charts.youtube.com/charts/TopVideos/kr/weekly',
+      {
+        waitUntil: 'domcontentloaded',
+        timeout: 45000,
+      }
+    );
+
+    if (!response?.ok()) {
+      throw new Error(
+        `Official chart page HTTP ${response?.status()}`
+      );
+    }
+
+    const next = {
+      country: 'KR',
+      chart: 'weekly-top-music-videos',
+      source: 'YouTube Charts',
+      chartPeriods: {},
+    };
+
+    let period;
+
+    for (let i = 0; i < CHARTS.length; i++) {
+      const [type, field, tab, title] = CHARTS[i];
+
+      if (i) {
+        await page.locator('#' + tab).click();
+      }
+
+      const chart = await waitForChart(page, type, title);
+
+      if (period && period !== chart.period) {
+        throw new Error(
+          'Chart periods differ; existing data preserved.'
+        );
+      }
+
+      period = chart.period;
+      next.chartPeriods[field] = chart.period;
+      next[field] = selectTargets(chart, type === 'TopArtists');
+
+      console.log(
+        `${type}: ${chart.rows.length} rows verified; ` +
+        `${next[field].length} target entries; ${chart.period}`
+      );
+    }
+
+    next.generatedAt = new Date().toISOString();
+    atomicJson(DATA, next);
+
+    atomicJson(STATUS, {
+      status: 'ok',
+      lastAttemptAt: next.generatedAt,
+      chartPeriod: period,
+    });
+
+    console.log('Saved all three verified charts.');
+  } catch (error) {
+    fs.mkdirSync(path.join(ROOT, 'diagnostics'), {
+      recursive: true,
+    });
+
+    if (page) {
+      await page.screenshot({
+        path: path.join(ROOT, 'diagnostics/chart-error.png'),
+      }).catch(() => {});
+    }
+
+    throw error;
+  } finally {
+    await browser.close();
+  }
+}
+
+if (require.main === module) {
+  main().catch(error => {
+    atomicJson(STATUS, {
+      status: 'error',
+      lastAttemptAt: new Date().toISOString(),
+      message: error.message,
+    });
+
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  validateChart,
+  selectTargets,
+  readChartDOM,
+  atomicJson,
 };
-fs.mkdirSync("data", { recursive: true });
-fs.writeFileSync(
-  "data/youtube-charts.json",
-  JSON.stringify(chartData, null, 2)
-);
-
-console.log("✅ Saved data/youtube-charts.json");
-console.log(`💛 Found ${bigbangVideos.length} BIGBANG chart entries\n`);
-
-bigbangVideos.forEach((video) => {
-  const rank =
-    video.chartEntryMetadata?.currentPosition ?? "?";
-
-  const previous =
-    video.chartEntryMetadata?.previousPosition ?? "?";
-
-  console.log(
-    `#${rank} ${video.title || video.name || "Untitled"}`
-  );
-
-  console.log(`   Previous: #${previous}`);
-  console.log(`   Video ID: ${video.id || ""}`);
-}); 
-}
-
-fetchYouTubeCharts().catch((error) => {
-  console.error("❌ TEST FAILED");
-  console.error(error);
-  process.exit(1);
-});
