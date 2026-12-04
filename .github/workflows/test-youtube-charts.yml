@@ -1,15 +1,22 @@
 name: Test YouTube Charts
-permissions:
-  contents: write
+
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 8,19 * * *"
-      timezone: "Asia/Seoul"
+    # 한국시간 오전 8:17 / 오후 7:17
+    - cron: '17 23,10 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: youtube-chart-update
+  cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -18,15 +25,42 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: '22'
 
-      - name: Test Korea Weekly Top Music Videos
+      - name: Install Playwright
+        run: npm install --no-save --package-lock=false playwright@1.62.1
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check script syntax
+        run: node --check scripts/fetch-youtube-charts.js
+
+      - name: Collect Korea weekly charts
         run: node scripts/fetch-youtube-charts.js
 
-      - name: Commit updated chart data
+      - name: Save error screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chart-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Commit chart data and status
+        if: ${{ !cancelled() }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
           git add data/youtube-charts.json
-          git diff --cached --quiet || git commit -m "Update YouTube chart data"
-          git push
+
+          if [ -f data/youtube-chart-status.json ]; then
+            git add data/youtube-chart-status.json
+          fi
+
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update YouTube chart data and collection status'
+            git push
+          fi
